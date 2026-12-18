@@ -1,0 +1,115 @@
+name: Check dependencies on unreleased repos
+
+# Reusable workflow — call from any Rimfrost service repo via workflow_call.
+#
+# Checks whether any se.fk.rimfrost.* dependency in pom.xml references a repo that
+# has commits on main not yet covered by a release tag. This catches the case where
+# you depend on a released version of a library but the library repo has moved on and
+# a newer (unreleased) version exists.
+#
+# Fails the check (exit 1) if findings exist. To allow a dependency on an unreleased
+# repo intentionally, add a .mvn/versions-rules.xml with an <ignoreVersions> entry
+# and a comment explaining why (see check-internal-deps.yaml for the format).
+#
+# Requires GH_ORG_TOKEN to be available in the calling repo (org secret or repo secret).
+# A fine-grained PAT scoped to public Forsakringskassan repos with no extra permissions
+# is sufficient — public repo data is readable without explicit grants.
+
+on:
+  workflow_call:
+
+jobs:
+  check-unreleased-deps:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GH_ORG_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check for dependencies on repos with unreleased changes
+        run: |
+          # Extract all se.fk.rimfrost.* artifactIds from pom.xml.
+          deps=$(python3 - <<'EOF'
+import xml.etree.ElementTree as ET
+tree = ET.parse('pom.xml')
+ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
+seen = set()
+for dep in tree.getroot().findall('.//m:dependency', ns):
+    group = dep.findtext('m:groupId', '', ns)
+    artifact = dep.findtext('m:artifactId', '', ns)
+    if group.startswith('se.fk.rimfrost') and artifact not in seen:
+        seen.add(artifact)
+        print(artifact)
+EOF
+)
+
+          if [[ -z "$deps" ]]; then
+            echo "### ✅ No se.fk.rimfrost.* dependencies found" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Fetch all non-archived rimfrost-* repo names once — reused for every artifact lookup.
+          all_repos=$(gh api "orgs/Forsakringskassan/repos" \
+            --paginate \
+            --jq '[.[] | select(.archived == false and (.name | startswith("rimfrost-"))) | .name] | .[]')
+
+          # Resolve artifactId → repo name by finding the longest repo name that is a
+          # prefix of the artifactId (e.g. rimfrost-service-oul-openapi-jaxrs-spec →
+          # rimfrost-service-oul-openapi).
+          resolve_repo() {
+            local artifact="$1"
+            local best=""
+            while IFS= read -r repo; do
+              if [[ "$artifact" == "$repo"* ]] && [[ ${#repo} -gt ${#best} ]]; then
+                best="$repo"
+              fi
+            done <<< "$all_repos"
+            echo "$best"
+          }
+
+          findings=()
+
+          while IFS= read -r artifact; do
+            [[ -z "$artifact" ]] && continue
+
+            repo=$(resolve_repo "$artifact")
+            if [[ -z "$repo" ]]; then
+              echo "::warning file=pom.xml::Could not resolve GitHub repo for artifact: $artifact"
+              continue
+            fi
+
+            tag=$(gh api "repos/Forsakringskassan/$repo/releases/latest" \
+              --jq '.tag_name' 2>/dev/null) || tag=""
+
+            if [[ -z "$tag" ]]; then
+              findings+=("${artifact}|${repo}|no releases|—")
+              continue
+            fi
+
+            ahead=$(gh api "repos/Forsakringskassan/$repo/compare/${tag}...main" \
+              --jq '.ahead_by' 2>/dev/null) || ahead=0
+
+            if [[ "$ahead" -gt 0 ]]; then
+              findings+=("${artifact}|${repo}|${tag}|${ahead}")
+            fi
+          done <<< "$deps"
+
+          {
+            if [[ ${#findings[@]} -eq 0 ]]; then
+              echo "### ✅ All se.fk.rimfrost.* dependencies point to released repos"
+            else
+              echo "### ⚠️ Dependencies on repos with unreleased changes"
+              echo ""
+              echo "| Artifact | Repo | Latest release | Commits ahead |"
+              echo "|---|---|---|---|"
+              for entry in "${findings[@]}"; do
+                IFS='|' read -r artifact repo tag ahead <<< "$entry"
+                echo "| \`$artifact\` | [\`$repo\`](https://github.com/Forsakringskassan/$repo) | \`$tag\` | $ahead |"
+                echo "::warning file=pom.xml::Dependency on repo with unreleased changes: $artifact ($repo is $ahead commits ahead of $tag)"
+              done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          [[ ${#findings[@]} -gt 0 ]] && exit 1 || exit 0
