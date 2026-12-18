@@ -3,13 +3,14 @@
 ## Goal
 
 A reusable GitHub Actions workflow in `rimfrost-workflows` that detects when a repo has
-unreleased commits on main and notifies via Slack and a GitHub issue. Each service repo
+unreleased commits on main and opens/updates/closes a GitHub issue. Each service repo
 opts in by calling the workflow on a nightly schedule.
+
+Slack notification is deferred until a `SLACK_TOKEN` org secret can be set up by an org admin.
 
 ## Notifications
 
-- **Slack** — immediate visibility; posts to a configured channel when unreleased commits are found
-- **GitHub issue** — persistent tracker opened when unreleased commits are detected, automatically closed when the repo is released (no unreleased commits remain)
+- **GitHub issue** — persistent tracker opened when unreleased commits are detected, updated each nightly run, automatically closed when the repo is released
 
 ## Schedule
 
@@ -24,31 +25,17 @@ Nightly at **22:00 Stockholm time** (`0 21 * * *` UTC). Runs after the working d
   Add `.github/workflows/detect-pending-release.yaml` to `rimfrost-workflows`.
 
   Trigger: `workflow_call` with inputs:
-  - `slack-channel` (string, required) — Slack channel to notify
   - `github-token` (string, required, secret) — for GitHub issue management
-  - `slack-token` (string, required, secret) — for Slack notification
 
   Detection logic:
-  - Find the latest release tag (`git describe --tags --abbrev=0` or `gh release list`)
-  - Count commits on main since that tag (`git log <tag>..HEAD --oneline`)
-  - If commits exist → notify; if none → ensure any open pending-release issue is closed
+  - Find the latest release tag (`gh release list --limit 1`)
+  - List commits on main since that tag (`git log <tag>..HEAD --oneline`)
+  - If commits exist → open or update GitHub issue
+  - If no commits → close any open pending-release issue
 
-- [ ] **2. Slack notification step**
+- [ ] **2. GitHub issue management**
 
-  When unreleased commits are found, post a Slack message to the configured channel:
-  ```
-  ⚠️ *<repo>* has unreleased commits on main
-  Latest release: v1.2.3 (3 days ago)
-  Unreleased commits: 7
-  → https://github.com/Forsakringskassan/<repo>/compare/v1.2.3...main
-  ```
-  Use the `slackapi/slack-github-action` action.
-
-  When no unreleased commits remain (after a release), no Slack message — the closed GitHub issue is sufficient.
-
-- [ ] **3. GitHub issue management**
-
-  Open a GitHub issue titled `🔔 Pending release — unreleased commits on main` when unreleased commits are detected, if no such issue is already open (avoid duplicates by searching for the title).
+  Open a GitHub issue titled `🔔 Pending release — unreleased commits on main` when unreleased commits are detected, if no such issue is already open (search by label `release-pending` to avoid duplicates).
 
   Issue body should include:
   - Latest release tag and date
@@ -57,9 +44,9 @@ Nightly at **22:00 Stockholm time** (`0 21 * * *` UTC). Runs after the working d
 
   Update the existing issue body on subsequent nightly runs if still open (keep count current).
 
-  Close the issue automatically when the workflow detects zero unreleased commits (i.e. a release has happened).
+  Close the issue automatically when the workflow detects zero unreleased commits.
 
-- [ ] **4. Add calling workflow to a service repo**
+- [ ] **3. Add calling workflow to a service repo**
 
   Add `.github/workflows/detect-pending-release.yaml` to `rimfrost-service-oul` as the first adopter:
   ```yaml
@@ -73,20 +60,15 @@ Nightly at **22:00 Stockholm time** (`0 21 * * *` UTC). Runs after the working d
       uses: Forsakringskassan/rimfrost-workflows/.github/workflows/detect-pending-release.yaml@main
       secrets:
         github-token: ${{ secrets.GITHUB_TOKEN }}
-        slack-token: ${{ secrets.SLACK_TOKEN }}
-      with:
-        slack-channel: '#rimfrost-release'
   ```
 
-- [ ] **5. Verify end-to-end via `workflow_dispatch`**
+- [ ] **4. Verify end-to-end via `workflow_dispatch`**
 
   Trigger manually on `rimfrost-service-oul`, confirm:
-  - Slack message appears in the correct channel
   - GitHub issue is opened (or updated if already open)
   - Running again after a release closes the issue
 
 ## Decisions
 
-- Slack channel: `#rimfrost-release` (to be created)
-- `SLACK_TOKEN`: needs to be created as a Slack App bot token (`xoxb-...`) and added as a GitHub org secret. See setup instructions in Jira FKPOC-1619.
 - GitHub issue label: `release-pending`
+- Slack notification: deferred — requires `SLACK_TOKEN` org secret (needs org admin)
