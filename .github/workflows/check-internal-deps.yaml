@@ -1,0 +1,88 @@
+name: Check internal dependency updates
+
+# Reusable workflow — call from any Rimfrost service repo via workflow_call.
+#
+# Checks that all se.fk.rimfrost.* dependencies in pom.xml are up to date.
+# Renovate handles third-party deps automatically but deliberately excludes se.fk.* packages
+# (see Forsakringskassan/renovate-config). This workflow fills that gap.
+#
+# To intentionally pin an internal dep to an older version, add a .mvn/versions-rules.xml
+# with an <ignoreVersions> entry and a comment explaining why (e.g. breaking API, pending migration):
+#
+# <rules>
+#   <rule groupId="se.fk.rimfrost.team" artifactId="rimfrost-service-team-openapi-jaxrs-spec">
+#     <ignoreVersions>
+#       <ignoreVersion>2.0.0</ignoreVersion> <!-- breaking API, tracked in FKPOC-XXXX -->
+#     </ignoreVersions>
+#   </rule>
+# </rules>
+
+on:
+  workflow_call:
+
+jobs:
+  check-internal-deps:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GITHUB_ACTOR: ${{ github.actor }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '25'
+          cache: maven
+
+      - name: Check for outdated internal dependencies
+        run: |
+          # Run the Maven versions plugin scoped to internal packages only.
+          # -DprocessDependencyManagement=false avoids noise from transitive/parent POM deps.
+          output=$(./mvnw -s settings.xml -ntp \
+            versions:display-dependency-updates \
+            -Dincludes="se.fk.rimfrost.*" \
+            -DprocessDependencyManagement=false \
+            -DallowSnapshots=false 2>&1)
+
+          echo "$output"
+
+          # Parse outdated deps from Maven output. Maven wraps long artifact names onto two lines
+          # (trailing "..."), so we detect wrapping and join lines accordingly.
+          findings=$(echo "$output" | awk '
+            /se\.fk\.rimfrost\./ {
+              gsub(/^\[INFO\]\s+/, ""); dep=$0
+              if (dep ~ /\.\.\.$/) {
+                # Wrapped: version is on the next line
+                gsub(/\s+\.\.\.$/, "", dep)
+                getline nextline
+                gsub(/^\[INFO\]\s+/, "", nextline)
+                print dep " " nextline
+              } else {
+                # Not wrapped: dep and version are on the same line
+                print dep
+              }
+            }
+          ')
+
+          # Emit a warning annotation per outdated dep (shows as highlighted yellow in the job log)
+          # and write a summary table to the PR Checks tab. Fail if any findings exist.
+          if [[ -z "$findings" ]]; then
+            echo "### ✅ All internal dependencies are up to date" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### ⚠️ Outdated internal dependencies" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Dependency | Current → Latest |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+            while IFS= read -r line; do
+              dep=$(echo "$line" | awk '{print $1}')
+              ver=$(echo "$line" | awk '{print $2, $3, $4}')
+              echo "| \`$dep\` | $ver |" >> $GITHUB_STEP_SUMMARY
+              echo "::warning file=pom.xml::Outdated internal dependency: $dep $ver"
+            done <<< "$findings"
+            exit 1
+          fi
