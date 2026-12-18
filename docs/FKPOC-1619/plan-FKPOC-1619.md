@@ -75,7 +75,7 @@ Nightly at **22:00 Stockholm time** (`0 21 * * *` UTC). Runs after the working d
         github-token: ${{ secrets.GITHUB_TOKEN }}
         slack-token: ${{ secrets.SLACK_TOKEN }}
       with:
-        slack-channel: '#rimfrost-releases'
+        slack-channel: '#rimfrost-release'
   ```
 
 - [ ] **5. Verify end-to-end via `workflow_dispatch`**
@@ -85,8 +85,8 @@ Nightly at **22:00 Stockholm time** (`0 21 * * *` UTC). Runs after the working d
   - GitHub issue is opened (or updated if already open)
   - Running again after a release closes the issue
 
-## Open questions
+## Decisions
 
-- What is the Slack channel name?
-- Is `SLACK_TOKEN` already configured as an org secret, or does it need to be added?
-- Should the GitHub issue be opened with a specific label (e.g. `release-pending`) for filtering?
+- Slack channel: `#rimfrost-release` (to be created)
+- `SLACK_TOKEN`: needs to be created as a Slack App bot token (`xoxb-...`) and added as a GitHub org secret. See setup instructions in Jira FKPOC-1619.
+- GitHub issue label: `release-pending`
