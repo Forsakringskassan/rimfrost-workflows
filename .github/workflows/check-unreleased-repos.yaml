@@ -1,0 +1,74 @@
+name: Detect unreleased Rimfrost repos
+
+# Scans all non-archived rimfrost-* repos in the Forsakringskassan org and reports
+# any that have commits on main not yet covered by a release tag.
+#
+# Requires a secret GH_ORG_TOKEN with read access to org repos (repo scope on a PAT,
+# or a GitHub App token). GITHUB_TOKEN is scoped to this repo only and cannot list
+# other org repos.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1-5'   # weekdays at 06:00 UTC (08:00 CET / 09:00 CEST)
+  workflow_dispatch:
+
+jobs:
+  detect-unreleased:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Detect repos with unreleased changes
+        env:
+          GH_TOKEN: ${{ secrets.GH_ORG_TOKEN }}
+        run: |
+          repos=$(gh api "orgs/Forsakringskassan/repos" \
+            --paginate \
+            --jq '[.[] | select(.archived == false and (.name | startswith("rimfrost-"))) | .name] | .[]')
+
+          unreleased_repos=()
+          no_release_repos=()
+
+          while IFS= read -r repo; do
+            [[ -z "$repo" ]] && continue
+
+            tag=$(gh api "repos/Forsakringskassan/$repo/releases/latest" \
+              --jq '.tag_name' 2>/dev/null) || tag=""
+
+            if [[ -z "$tag" ]]; then
+              no_release_repos+=("$repo")
+              continue
+            fi
+
+            ahead=$(gh api "repos/Forsakringskassan/$repo/compare/${tag}...main" \
+              --jq '.ahead_by' 2>/dev/null) || ahead=0
+
+            if [[ "$ahead" -gt 0 ]]; then
+              unreleased_repos+=("${repo}|${tag}|${ahead}")
+            fi
+          done <<< "$repos"
+
+          {
+            if [[ ${#unreleased_repos[@]} -eq 0 && ${#no_release_repos[@]} -eq 0 ]]; then
+              echo "### ✅ All Rimfrost repos are released"
+            else
+              if [[ ${#unreleased_repos[@]} -gt 0 ]]; then
+                echo "### ⚠️ Repos with unreleased commits on main"
+                echo ""
+                echo "| Repo | Latest release | Commits ahead |"
+                echo "|---|---|---|"
+                for entry in "${unreleased_repos[@]}"; do
+                  IFS='|' read -r repo tag ahead <<< "$entry"
+                  echo "| [\`$repo\`](https://github.com/Forsakringskassan/$repo) | \`$tag\` | $ahead |"
+                done
+                echo ""
+              fi
+              if [[ ${#no_release_repos[@]} -gt 0 ]]; then
+                echo "### ℹ️ Repos with no releases yet"
+                echo ""
+                for repo in "${no_release_repos[@]}"; do
+                  echo "- [\`$repo\`](https://github.com/Forsakringskassan/$repo)"
+                done
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

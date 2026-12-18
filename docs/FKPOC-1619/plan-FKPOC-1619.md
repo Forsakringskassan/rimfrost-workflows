@@ -1,74 +1,42 @@
-# Plan — FKPOC-1619: Workflow detekterar potentiellt behov av repo-release
+# Plan FKPOC-1619 — Centralized scheduled workflow: detect unreleased Rimfrost repos
 
 ## Goal
 
-A reusable GitHub Actions workflow in `rimfrost-workflows` that detects when a repo has
-unreleased commits on main and opens/updates/closes a GitHub issue. Each service repo
-opts in by calling the workflow on a nightly schedule.
+A scheduled workflow running in `rimfrost-workflows` itself that scans all non-archived
+Rimfrost repos and identifies repos with unreleased changes — i.e. commits on `main` that have
+not yet been tagged with a release. Posts findings to Slack.
 
-Slack notification is deferred until a `SLACK_TOKEN` org secret can be set up by an org admin.
-
-## Notifications
-
-- **GitHub issue** — persistent tracker opened when unreleased commits are detected, updated each nightly run, automatically closed when the repo is released
-
-## Schedule
-
-Nightly at **22:00 Stockholm time** (`0 21 * * *` UTC). Runs after the working day so findings are visible at the start of the next morning.
-
----
+Requires no changes in individual service repos. Gives ecosystem-wide visibility into which
+repos are sitting on unreleased work.
 
 ## Steps
 
-- [ ] **1. Create reusable workflow `detect-pending-release.yaml`**
+- [x] **1. Add scheduled workflow**
+  File: `.github/workflows/check-unreleased-repos.yaml`
+  Trigger: `schedule` (e.g. weekday mornings) + `workflow_dispatch`
+  - Uses GitHub API to list all non-archived repos in the `Forsakringskassan` org with prefix `rimfrost-`
+  - For each repo: fetches latest release tag and latest commit SHA on `main`
+  - Compares — if commits exist on `main` after the latest tag, the repo is considered unreleased
+  - Aggregates findings
 
-  Add `.github/workflows/detect-pending-release.yaml` to `rimfrost-workflows`.
+- [ ] **2. Add Slack notification step**
+  - If findings exist: posts a Slack message listing each unreleased repo with a link and commit count
+  - If nothing unreleased: no message (or optional green summary)
+  - Secret: `SLACK_WEBHOOK_URL` stored in `rimfrost-workflows` repo secrets
 
-  Trigger: `workflow_call` with inputs:
-  - `github-token` (string, required, secret) — for GitHub issue management
+- [ ] **3. Update README**
+  Document the new workflow, the Slack secret requirement, and how to trigger manually.
 
-  Detection logic:
-  - Find the latest release tag (`gh release list --limit 1`)
-  - List commits on main since that tag (`git log <tag>..HEAD --oneline`)
-  - If commits exist → open or update GitHub issue
-  - If no commits → close any open pending-release issue
+## Decisions needed
 
-- [ ] **2. GitHub issue management**
+- Schedule cadence (daily? weekdays only? specific time?)
+- Slack channel target
+- Whether to post a "all clear" message or stay silent when nothing is unreleased
 
-  Open a GitHub issue titled `🔔 Pending release — unreleased commits on main` when unreleased commits are detected, if no such issue is already open (search by label `release-pending` to avoid duplicates).
+## Relationship to other steps
 
-  Issue body should include:
-  - Latest release tag and date
-  - Number of unreleased commits
-  - Link to the compare view (`<tag>...main`)
-
-  Update the existing issue body on subsequent nightly runs if still open (keep count current).
-
-  Close the issue automatically when the workflow detects zero unreleased commits.
-
-- [ ] **3. Add calling workflow to a service repo**
-
-  Add `.github/workflows/detect-pending-release.yaml` to `rimfrost-service-oul` as the first adopter:
-  ```yaml
-  on:
-    schedule:
-      - cron: '0 21 * * *'   # 22:00 Stockholm
-    workflow_dispatch:         # allow manual trigger for testing
-
-  jobs:
-    detect-pending-release:
-      uses: Forsakringskassan/rimfrost-workflows/.github/workflows/detect-pending-release.yaml@main
-      secrets:
-        github-token: ${{ secrets.GITHUB_TOKEN }}
-  ```
-
-- [ ] **4. Verify end-to-end via `workflow_dispatch`**
-
-  Trigger manually on `rimfrost-service-oul`, confirm:
-  - GitHub issue is opened (or updated if already open)
-  - Running again after a release closes the issue
-
-## Decisions
-
-- GitHub issue label: `release-pending`
-- Slack notification: deferred — requires `SLACK_TOKEN` org secret (needs org admin)
+| Step | Ticket | Description |
+|------|--------|-------------|
+| 1 | FKPOC-1618 | Per-repo reusable workflow, checks released version drift |
+| 2 | FKPOC-1619 (this) | Centralized scheduled workflow, detects unreleased repos, posts to Slack |
+| 3 | TBD | Per-repo triggered workflow, checks if pom deps reference repos with unreleased changes |
