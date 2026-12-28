@@ -72,7 +72,7 @@ jobs:
           # (trailing "..."), so we detect wrapping and join lines accordingly.
           # Match only lines with "->" (outdated) or "..." (wrapped); skips [WARNING] lines.
           findings=$(echo "$output" | awk '
-            /se\.fk\.rimfrost\./ && (/->/ || /\.\.\.$/) {
+            /se\.fk\.rimfrost/ && (/->/ || /\.\.\.$/) {
               gsub(/^\[INFO\][[:space:]]+/, ""); dep=$0
               if (dep ~ /\.\.\.$/) {
                 # Wrapped: version is on the next line
