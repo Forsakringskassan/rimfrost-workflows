@@ -43,24 +43,42 @@ jobs:
         run: |
           # Run the Maven versions plugin scoped to internal packages only.
           # -DprocessDependencyManagement=false avoids noise from transitive/parent POM deps.
+          # The plugin does not read .mvn/versions-rules.xml automatically, so pass it explicitly
+          # when present — this is the escape hatch for intentional version pins.
+          rules_flag=""
+          if [[ -f ".mvn/versions-rules.xml" ]]; then
+            rules_flag="-Dmaven.version.rules=file://${GITHUB_WORKSPACE}/.mvn/versions-rules.xml"
+          fi
+
+          # set +e so a non-zero Maven exit does not abort the script before we print output.
+          set +e
           output=$(./mvnw -s settings.xml -ntp \
             versions:display-dependency-updates \
-            -Dincludes="se.fk.rimfrost.*" \
+            -DdependencyIncludes='se.fk.rimfrost*' \
             -DprocessDependencyManagement=false \
-            -DallowSnapshots=false 2>&1)
+            -DallowSnapshots=false \
+            ${rules_flag} 2>&1)
+          mvn_exit=$?
+          set -e
 
           echo "$output"
 
+          if [[ $mvn_exit -ne 0 ]]; then
+            echo "::error::Maven exited with code $mvn_exit — see output above for details"
+            exit $mvn_exit
+          fi
+
           # Parse outdated deps from Maven output. Maven wraps long artifact names onto two lines
           # (trailing "..."), so we detect wrapping and join lines accordingly.
+          # Match only lines with "->" (outdated) or "..." (wrapped); skips [WARNING] lines.
           findings=$(echo "$output" | awk '
-            /se\.fk\.rimfrost\./ {
-              gsub(/^\[INFO\]\s+/, ""); dep=$0
+            /se\.fk\.rimfrost\./ && (/->/ || /\.\.\.$/) {
+              gsub(/^\[INFO\][[:space:]]+/, ""); dep=$0
               if (dep ~ /\.\.\.$/) {
                 # Wrapped: version is on the next line
-                gsub(/\s+\.\.\.$/, "", dep)
+                gsub(/[[:space:]]+\.\.\.$/, "", dep)
                 getline nextline
-                gsub(/^\[INFO\]\s+/, "", nextline)
+                gsub(/^\[INFO\][[:space:]]+/, "", nextline)
                 print dep " " nextline
               } else {
                 # Not wrapped: dep and version are on the same line
@@ -80,7 +98,7 @@ jobs:
             echo "|---|---|" >> $GITHUB_STEP_SUMMARY
             while IFS= read -r line; do
               dep=$(echo "$line" | awk '{print $1}')
-              ver=$(echo "$line" | awk '{print $2, $3, $4}')
+              ver=$(echo "$line" | grep -oE '[0-9][^ ]+ -> [0-9][^ ]+')
               echo "| \`$dep\` | $ver |" >> $GITHUB_STEP_SUMMARY
               echo "::warning file=pom.xml::Outdated internal dependency: $dep $ver"
             done <<< "$findings"
