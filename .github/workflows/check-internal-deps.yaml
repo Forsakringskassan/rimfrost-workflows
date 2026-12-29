@@ -39,6 +39,31 @@ jobs:
           java-version: '25'
           cache: maven
 
+      - name: Warn on ignored version pins
+        run: |
+          if [[ ! -f ".mvn/versions-rules.xml" ]]; then
+            exit 0
+          fi
+
+          ignored=$(python3 -c "import xml.etree.ElementTree as ET; root = ET.parse('.mvn/versions-rules.xml').getroot(); [print(r.get('groupId','') + ':' + r.get('artifactId','') + ' ' + v.text.strip()) for r in root.findall('.//rule') for v in r.findall('.//ignoreVersion') if v.text]")
+
+          if [[ -z "$ignored" ]]; then
+            exit 0
+          fi
+
+          echo "### ⚠️ Ignored version pins" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "The following versions are intentionally pinned in \`.mvn/versions-rules.xml\`:" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Dependency | Ignored version |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          while IFS= read -r line; do
+            dep=$(echo "$line" | awk '{print $1}')
+            ver=$(echo "$line" | awk '{print $2}')
+            echo "| \`$dep\` | \`$ver\` |" >> $GITHUB_STEP_SUMMARY
+            echo "::warning file=.mvn/versions-rules.xml::Ignored version pin: $dep $ver"
+          done <<< "$ignored"
+
       - name: Check for outdated internal dependencies
         run: |
           # Run the Maven versions plugin scoped to internal packages only.
