@@ -124,6 +124,94 @@ check "rules_flag is set when versions-rules.xml present" \
   "$flag"
 
 # ---------------------------------------------------------------------------
+# ignored version pins detection
+# ---------------------------------------------------------------------------
+
+PYTHON_PROG='import xml.etree.ElementTree as ET; root = ET.parse(".mvn/versions-rules.xml").getroot(); [print(r.get("groupId","") + ":" + r.get("artifactId","") + " " + v.text.strip()) for r in root.findall(".//rule") for v in r.findall(".//ignoreVersion") if v.text]'
+
+# 10. Single ignoreVersion entry produces one line.
+result=$(
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/.mvn"
+  cat > "$tmpdir/.mvn/versions-rules.xml" <<'XML'
+<rules>
+  <rule groupId="se.fk.rimfrost.team" artifactId="rimfrost-service-foo">
+    <ignoreVersions>
+      <ignoreVersion>2.0.0</ignoreVersion>
+    </ignoreVersions>
+  </rule>
+</rules>
+XML
+  cd "$tmpdir" && python3 -c "$PYTHON_PROG"
+  rm -rf "$tmpdir"
+)
+check "single ignoreVersion entry is detected" \
+  "se.fk.rimfrost.team:rimfrost-service-foo 2.0.0" \
+  "$result"
+
+# 11. Multiple ignoreVersion entries produce multiple lines.
+result=$(
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/.mvn"
+  cat > "$tmpdir/.mvn/versions-rules.xml" <<'XML'
+<rules>
+  <rule groupId="se.fk.rimfrost.team" artifactId="rimfrost-service-foo">
+    <ignoreVersions>
+      <ignoreVersion>2.0.0</ignoreVersion>
+      <ignoreVersion>3.0.0</ignoreVersion>
+    </ignoreVersions>
+  </rule>
+  <rule groupId="se.fk.rimfrost.other" artifactId="rimfrost-service-bar">
+    <ignoreVersions>
+      <ignoreVersion>1.5.0</ignoreVersion>
+    </ignoreVersions>
+  </rule>
+</rules>
+XML
+  cd "$tmpdir" && python3 -c "$PYTHON_PROG"
+  rm -rf "$tmpdir"
+)
+expected="se.fk.rimfrost.team:rimfrost-service-foo 2.0.0
+se.fk.rimfrost.team:rimfrost-service-foo 3.0.0
+se.fk.rimfrost.other:rimfrost-service-bar 1.5.0"
+check "multiple ignoreVersion entries produce multiple lines" "$expected" "$result"
+
+# 12. Nested <ruleset><rules><rule> structure (actual format used in repos) is detected.
+result=$(
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/.mvn"
+  cat > "$tmpdir/.mvn/versions-rules.xml" <<'XML'
+<ruleset>
+  <rules>
+    <rule groupId="se.fk.rimfrost.framework.regel" artifactId="rimfrost-framework-regel">
+      <ignoreVersions>
+        <ignoreVersion>1.7.2</ignoreVersion>
+      </ignoreVersions>
+    </rule>
+  </rules>
+</ruleset>
+XML
+  cd "$tmpdir" && python3 -c "$PYTHON_PROG"
+  rm -rf "$tmpdir"
+)
+check "nested ruleset/rules/rule structure is detected" \
+  "se.fk.rimfrost.framework.regel:rimfrost-framework-regel 1.7.2" \
+  "$result"
+
+# 14. No rules produces no output.
+result=$(
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/.mvn"
+  cat > "$tmpdir/.mvn/versions-rules.xml" <<'XML'
+<rules>
+</rules>
+XML
+  cd "$tmpdir" && python3 -c "$PYTHON_PROG"
+  rm -rf "$tmpdir"
+)
+check "empty rules produces no output" "" "$result"
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 echo ""
